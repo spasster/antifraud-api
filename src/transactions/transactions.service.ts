@@ -3,9 +3,12 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, FindOptionsWhere, Between } from 'typeorm';
+import { validate, ValidationError } from 'class-validator';
+import { plainToInstance } from 'class-transformer';
 import { Transaction, TransactionStatus } from './entities/transaction.entity';
 import { FraudRule } from '../fraud-rules/entities/fraud-rule.entity';
 import { RuleResult } from './entities/rule-result.entity';
@@ -56,15 +59,23 @@ export class TransactionsService {
     });
 
     if (!user) {
-      throw new NotFoundException('User not found');
+      throw new NotFoundException({
+        message: 'User not found',
+        details: { userId },
+      });
     }
 
     if (!user.isActive) {
       throw new ForbiddenException('User is deactivated');
     }
 
-    const now = new Date();
     const transactionTime = new Date(createTransactionDto.timestamp);
+    
+    if (isNaN(transactionTime.getTime())) {
+      throw new BadRequestException('Invalid timestamp format');
+    }
+
+    const now = new Date();
     const diffMinutes = (transactionTime.getTime() - now.getTime()) / (1000 * 60);
 
     if (diffMinutes > 5) {
@@ -91,14 +102,13 @@ export class TransactionsService {
         region: user.region,
       },
       metadata: createTransactionDto.metadata,
-      timestamp: createTransactionDto.timestamp.toISOString(),
+      timestamp: transactionTime.toISOString(),
     };
 
     const ruleResults: Array<{
       ruleId: string;
       ruleName: string;
       priority: number;
-      enabled: boolean;
       matched: boolean;
       description: string;
     }> = [];
@@ -116,7 +126,6 @@ export class TransactionsService {
           ruleId: rule.id,
           ruleName: rule.name,
           priority: rule.priority,
-          enabled: rule.enabled,
           matched: evaluationResult.matched,
           description: evaluationResult.description,
         });
@@ -131,7 +140,6 @@ export class TransactionsService {
           ruleId: rule.id,
           ruleName: rule.name,
           priority: rule.priority,
-          enabled: rule.enabled,
           matched: false,
           description: `Rule evaluation failed: ${errorMessage}`,
         });
@@ -144,7 +152,7 @@ export class TransactionsService {
       userId,
       amount: createTransactionDto.amount,
       currency: createTransactionDto.currency,
-      timestamp: createTransactionDto.timestamp,
+      timestamp: transactionTime,
       merchantId: createTransactionDto.merchantId || null,
       merchantCategoryCode: createTransactionDto.merchantCategoryCode || null,
       ipAddress: createTransactionDto.ipAddress || null,
@@ -162,6 +170,8 @@ export class TransactionsService {
       this.ruleResultRepository.create({
         transactionId: savedTransaction.id,
         ruleId: result.ruleId,
+        ruleName: result.ruleName,
+        priority: result.priority,
         matched: result.matched,
         description: result.description,
       }),
@@ -197,9 +207,8 @@ export class TransactionsService {
 
     const ruleResults = (transaction.ruleResults || []).map((result) => ({
       ruleId: result.ruleId,
-      ruleName: result.rule?.name || 'Unknown',
-      priority: result.rule?.priority || 0,
-      enabled: result.rule?.enabled ?? true,
+      ruleName: result.ruleName,
+      priority: result.priority,
       matched: result.matched,
       description: result.description,
     }));
@@ -222,8 +231,10 @@ export class TransactionsService {
 
     if (userRole === UserRole.USER) {
       where.userId = currentUserId;
-    } else if (userRole === UserRole.ADMIN && userId) {
-      where.userId = userId;
+    } else if (userRole === UserRole.ADMIN) {
+      if (userId) {
+        where.userId = userId;
+      }
     }
 
     if (status) {
@@ -243,7 +254,8 @@ export class TransactionsService {
       } else if (fromDate) {
         where.timestamp = Between(fromDate, new Date());
       } else if (toDate) {
-        where.timestamp = Between(new Date(0), toDate);
+        const calculatedFromDate = new Date(toDate.getTime() - 90 * 24 * 60 * 60 * 1000);
+        where.timestamp = Between(calculatedFromDate, toDate);
       }
     }
 
@@ -288,9 +300,8 @@ export class TransactionsService {
 
     const ruleResults = (transaction.ruleResults || []).map((result) => ({
       ruleId: result.ruleId,
-      ruleName: result.rule?.name || 'Unknown',
-      priority: result.rule?.priority || 0,
-      enabled: result.rule?.enabled ?? true,
+      ruleName: result.ruleName,
+      priority: result.priority,
       matched: result.matched,
       description: result.description,
     }));
@@ -302,10 +313,26 @@ export class TransactionsService {
   }
 
   async createBatchTransactions(
-    batchDto: CreateBatchTransactionsDto,
+    body: any,
     currentUserId: string,
     userRole: UserRole,
   ) {
+    if (!body || typeof body !== 'object') {
+      throw new BadRequestException('Request body must be an object');
+    }
+
+    if (!body.items || !Array.isArray(body.items)) {
+      throw new BadRequestException('Request body must contain an "items" array');
+    }
+
+    if (body.items.length === 0) {
+      throw new BadRequestException('Batch must contain at least 1 transaction');
+    }
+
+    if (body.items.length > 500) {
+      throw new BadRequestException('Batch must contain at most 500 transactions');
+    }
+
     const results: Array<{
       index: number;
       decision?: {
@@ -314,21 +341,50 @@ export class TransactionsService {
           ruleId: string;
           ruleName: string;
           priority: number;
-          enabled: boolean;
           matched: boolean;
           description: string;
         }>;
       };
       error?: {
         code: string;
-        message: string;
+        message?: string;
+        fieldErrors?: Array<{
+          field: string;
+          issue: string;
+          rejectedValue: any;
+        }>;
       };
     }> = [];
 
-    for (let i = 0; i < batchDto.transactions.length; i++) {
+    for (let i = 0; i < body.items.length; i++) {
+      const item = body.items[i];
+      
+      const dto = plainToInstance(CreateTransactionDto, item, {
+        enableImplicitConversion: true,
+      });
+      const validationErrors = await validate(dto, {
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      });
+
+      if (validationErrors.length > 0) {
+        const fieldErrors = this.formatValidationErrorsFromClassValidator(
+          validationErrors,
+          item,
+        );
+        results.push({
+          index: i,
+          error: {
+            code: 'VALIDATION_FAILED',
+            fieldErrors,
+          },
+        });
+        continue;
+      }
+
       try {
         const transactionResult = await this.createTransaction(
-          batchDto.transactions[i],
+          dto,
           currentUserId,
           userRole,
         );
@@ -342,11 +398,55 @@ export class TransactionsService {
         });
       } catch (error) {
         let errorCode = 'UNKNOWN_ERROR';
-        let errorMessage = 'Unknown error';
+        let errorMessage: string | undefined = 'Unknown error';
+        let fieldErrors: Array<{
+          field: string;
+          issue: string;
+          rejectedValue: any;
+        }> | undefined;
 
-        if (error instanceof BadRequestException) {
-          errorCode = 'BAD_REQUEST';
-          errorMessage = error.message;
+        if (error instanceof UnprocessableEntityException) {
+          const response = error.getResponse();
+          if (typeof response === 'object' && response !== null) {
+            const errorData = response as any;
+            if (errorData.fieldErrors) {
+              errorCode = 'VALIDATION_FAILED';
+              fieldErrors = errorData.fieldErrors;
+            } else if (errorData.errors && Array.isArray(errorData.errors)) {
+              errorCode = 'VALIDATION_FAILED';
+              fieldErrors = this.formatValidationErrorsFromClassValidator(
+                errorData.errors,
+                item,
+              );
+            } else {
+              errorCode = 'VALIDATION_FAILED';
+              const messages = Array.isArray(errorData.message)
+                ? errorData.message
+                : [errorData.message || 'Validation failed'];
+              fieldErrors = this.formatValidationErrorsFromMessages(
+                messages,
+                item,
+              );
+            }
+          } else {
+            errorCode = 'VALIDATION_FAILED';
+            errorMessage = error.message;
+          }
+        } else if (error instanceof BadRequestException) {
+          const response = error.getResponse();
+          if (typeof response === 'object' && response !== null) {
+            const errorData = response as any;
+            if (errorData.fieldErrors) {
+              errorCode = 'VALIDATION_FAILED';
+              fieldErrors = errorData.fieldErrors;
+            } else {
+              errorCode = 'BAD_REQUEST';
+              errorMessage = errorData.message || error.message;
+            }
+          } else {
+            errorCode = 'BAD_REQUEST';
+            errorMessage = error.message;
+          }
         } else if (error instanceof NotFoundException) {
           errorCode = 'NOT_FOUND';
           errorMessage = error.message;
@@ -361,12 +461,150 @@ export class TransactionsService {
           index: i,
           error: {
             code: errorCode,
-            message: errorMessage,
+            ...(errorMessage && { message: errorMessage }),
+            ...(fieldErrors && { fieldErrors }),
           },
         });
       }
     }
 
+    // Обновляем lastSeenAt для пользователей, чьи транзакции были успешно созданы
+    const successfulUserIds = new Set<string>();
+    for (const result of results) {
+      if (result.decision && result.decision.transaction) {
+        successfulUserIds.add(result.decision.transaction.userId);
+      }
+    }
+
+    if (successfulUserIds.size > 0) {
+      const now = new Date();
+      for (const userId of successfulUserIds) {
+        try {
+          // Обновляем lastSeenAt только если новое время больше текущего
+          await this.userRepository
+            .createQueryBuilder()
+            .update(User)
+            .set({ lastSeenAt: now })
+            .where('id = :userId', { userId })
+            .andWhere('(lastSeenAt IS NULL OR lastSeenAt < :now)', { now })
+            .execute();
+        } catch (error) {
+          // Игнорируем ошибки обновления lastSeenAt
+          console.error(`Failed to update lastSeenAt for user ${userId}:`, error);
+        }
+      }
+    }
+
     return results;
+  }
+
+  private formatValidationErrorsFromClassValidator(
+    errors: any[],
+    item: any,
+  ): Array<{
+    field: string;
+    issue: string;
+    rejectedValue: any;
+  }> {
+    const fieldErrors: Array<{
+      field: string;
+      issue: string;
+      rejectedValue: any;
+    }> = [];
+
+    for (const error of errors) {
+      const property = error.property || 'unknown';
+      const constraints = error.constraints || {};
+      const nestedErrors = error.children || [];
+
+      for (const constraintKey in constraints) {
+        const constraintMessage = constraints[constraintKey];
+        let rejectedValue: any = undefined;
+
+        if (item && item[property] !== undefined) {
+          rejectedValue = item[property];
+        }
+
+        fieldErrors.push({
+          field: property,
+          issue: constraintMessage,
+          rejectedValue: rejectedValue !== undefined ? rejectedValue : null,
+        });
+      }
+
+      for (const nestedError of nestedErrors) {
+        const nestedProperty = nestedError.property || 'unknown';
+        const nestedConstraints = nestedError.constraints || {};
+        const fullField = `${property}.${nestedProperty}`;
+
+        for (const constraintKey in nestedConstraints) {
+          const constraintMessage = nestedConstraints[constraintKey];
+          let rejectedValue: any = undefined;
+
+          if (item && item[property] && item[property][nestedProperty] !== undefined) {
+            rejectedValue = item[property][nestedProperty];
+          }
+
+          fieldErrors.push({
+            field: fullField,
+            issue: constraintMessage,
+            rejectedValue: rejectedValue !== undefined ? rejectedValue : null,
+          });
+        }
+      }
+    }
+
+    return fieldErrors;
+  }
+
+  private formatValidationErrorsFromMessages(
+    messages: string[],
+    item: any,
+  ): Array<{
+    field: string;
+    issue: string;
+    rejectedValue: any;
+  }> {
+    return messages.map((message) => {
+      let field = 'unknown';
+      let rejectedValue: any = undefined;
+
+      const propertyMatch = message.match(/property ([\w.]+)/i);
+      const fieldMatch = message.match(/([\w.]+) must/i);
+      const nestedPropertyMatch = message.match(/property (\w+)\.(\w+)/i);
+
+      if (nestedPropertyMatch) {
+        field = `${nestedPropertyMatch[1]}.${nestedPropertyMatch[2]}`;
+        if (item && item[nestedPropertyMatch[1]] && item[nestedPropertyMatch[1]][nestedPropertyMatch[2]] !== undefined) {
+          rejectedValue = item[nestedPropertyMatch[1]][nestedPropertyMatch[2]];
+        }
+      } else if (propertyMatch) {
+        field = propertyMatch[1];
+        if (field.includes('.')) {
+          const [parent, child] = field.split('.');
+          if (item && item[parent] && item[parent][child] !== undefined) {
+            rejectedValue = item[parent][child];
+          }
+        } else if (item && item[field] !== undefined) {
+          rejectedValue = item[field];
+        }
+      } else if (fieldMatch) {
+        field = fieldMatch[1].toLowerCase();
+        if (field.includes('.')) {
+          const [parent, child] = field.split('.');
+          if (item && item[parent] && item[parent][child] !== undefined) {
+            rejectedValue = item[parent][child];
+          }
+        } else if (item && item[field] !== undefined) {
+          rejectedValue = item[field];
+        }
+      }
+
+      return {
+        field,
+        issue: message,
+        rejectedValue: rejectedValue !== undefined ? rejectedValue : null,
+      };
+    });
   }
 }

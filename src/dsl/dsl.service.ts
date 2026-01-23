@@ -104,7 +104,9 @@ export class DslService {
 
     normalized = normalized.replace(/([a-zA-Z0-9_\.]+)([><=!]+)([a-zA-Z0-9_\.']+)/g, '$1 $2 $3');
 
-    return normalized;
+    normalized = normalized.replace(/[()]/g, '');
+
+    return normalized.trim();
   }
 
   private formatValidationErrors(
@@ -138,8 +140,8 @@ export class DslService {
       return undefined;
     }
 
-    const start = Math.max(0, position - 5);
-    const end = Math.min(expression.length, position + 10);
+    const start = Math.max(0, position - 2);
+    const end = Math.min(expression.length, position + 2);
     return expression.substring(start, end);
   }
 }

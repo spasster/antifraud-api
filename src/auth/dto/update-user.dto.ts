@@ -42,10 +42,12 @@ export class UpdateUserDto {
   maritalStatus: MaritalStatus | null;
 
   @IsOptional()
+  @ValidateIf((o) => o.role !== null)
   @IsEnumValidator(UserRole, { message: 'Role must be USER or ADMIN' })
   role?: UserRole;
 
   @IsOptional()
+  @ValidateIf((o) => o.isActive !== null)
   @IsBoolean({ message: 'isActive must be a boolean' })
   isActive?: boolean;
 }

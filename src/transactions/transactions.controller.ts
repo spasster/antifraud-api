@@ -16,7 +16,6 @@ import { CreateBatchTransactionsDto } from './dto/create-batch-transactions.dto'
 import { FilterTransactionsDto } from './dto/filter-transactions.dto';
 import { JwtAuthGuard } from '../auth/jwt/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
-import { UserRole } from '../auth/types/jwt-payload.interface';
 import type { JwtPayload } from '../auth/types/jwt-payload.interface';
 
 @Controller('transactions')
@@ -63,25 +62,31 @@ export class TransactionsController {
 
   @Post('batch')
   async createBatchTransactions(
-    @Body() batchDto: CreateBatchTransactionsDto,
+    @Body() body: any,
     @CurrentUser() user: JwtPayload,
     @Res({ passthrough: false }) res: any,
   ) {
     const results = await this.transactionsService.createBatchTransactions(
-      batchDto,
+      body,
       user.sub,
       user.role,
     );
 
     const hasErrors = results.some((r) => r.error);
     const allSuccess = results.every((r) => r.decision);
+    const allFailed = results.every((r) => r.error);
+
+    if (allFailed) {
+      res.status(422);
+      return res.json({ items: results });
+    }
 
     if (hasErrors && !allSuccess) {
       res.status(207);
-      return res.json(results);
+      return res.json({ items: results });
     }
 
     res.status(201);
-    return res.json(results);
+    return res.json({ items: results });
   }
 }

@@ -13,9 +13,12 @@ import {
   IsNotEmpty,
   IsInt,
   MinLength,
+  IsDateString,
+  ValidateIf,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { Channel } from '../entities/transaction.entity';
+import { LocationCoordinates } from './validators/location-validator';
 
 class LocationDto {
   @IsOptional()
@@ -28,14 +31,14 @@ class LocationDto {
   @MaxLength(128, { message: 'City must be at most 128 characters' })
   city?: string;
 
-  @IsOptional()
-  @IsNumber()
+  @ValidateIf((o) => o.latitude !== undefined && o.latitude !== null)
+  @IsNumber({}, { message: 'Latitude must be a number' })
   @Min(-90, { message: 'Latitude must be between -90 and 90' })
   @Max(90, { message: 'Latitude must be between -90 and 90' })
   latitude?: number;
 
-  @IsOptional()
-  @IsNumber()
+  @ValidateIf((o) => o.longitude !== undefined && o.longitude !== null)
+  @IsNumber({}, { message: 'Longitude must be a number' })
   @Min(-180, { message: 'Longitude must be between -180 and 180' })
   @Max(180, { message: 'Longitude must be between -180 and 180' })
   longitude?: number;
@@ -43,7 +46,7 @@ class LocationDto {
 
 export class CreateTransactionDto {
   @IsOptional()
-  @IsUUID('4', { message: 'userId must be a valid UUID' })
+  @IsUUID(undefined, { message: 'userId must be a valid UUID' })
   userId?: string;
 
   @IsNumber({ maxDecimalPlaces: 2 })
@@ -58,8 +61,8 @@ export class CreateTransactionDto {
 
   @IsString()
   @IsNotEmpty()
-  @Transform(({ value }) => new Date(value))
-  timestamp: Date;
+  @IsDateString({}, { message: 'Timestamp must be a valid ISO 8601 date string' })
+  timestamp: string;
 
   @IsOptional()
   @IsString()
@@ -88,6 +91,7 @@ export class CreateTransactionDto {
   @IsOptional()
   @ValidateNested()
   @Type(() => LocationDto)
+  @LocationCoordinates({ message: 'If location is provided, both latitude and longitude must be present together' })
   location?: LocationDto;
 
   @IsOptional()

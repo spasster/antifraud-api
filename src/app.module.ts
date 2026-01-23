@@ -1,7 +1,8 @@
-import { Module, OnModuleInit } from '@nestjs/common';
+import { Module, OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { ModuleRef } from '@nestjs/core';
+import { ModuleRef, APP_INTERCEPTOR } from '@nestjs/core';
+import { DataSource } from 'typeorm';
 import { PingModule } from './ping/ping.module';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
@@ -9,6 +10,8 @@ import { FraudRulesModule } from './fraud-rules/fraud-rules.module';
 import { TransactionsModule } from './transactions/transactions.module';
 import { StatsModule } from './stats/stats.module';
 import { AuthService } from './auth/auth.service';
+import { User } from './auth/entities/user.entity';
+import { LastSeenAtInterceptor } from './common/interceptors/last-seen-at.interceptor';
 import databaseConfig from './config/database.config';
 import jwtConfig from './config/jwt.config';
 
@@ -28,10 +31,11 @@ import jwtConfig from './config/jwt.config';
         password: configService.get('database.password'),
         database: configService.get('database.database'),
         autoLoadEntities: true,
-        synchronize: process.env.NODE_ENV !== 'production',
+        synchronize: true,
       }),
       inject: [ConfigService],
     }),
+    TypeOrmModule.forFeature([User]),
     PingModule,
     AuthModule,
     UsersModule,
@@ -40,15 +44,23 @@ import jwtConfig from './config/jwt.config';
     StatsModule,
   ],
   controllers: [],
-  providers: [],
+  providers: [
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: LastSeenAtInterceptor,
+    },
+  ],
 })
-export class AppModule implements OnModuleInit {
+export class AppModule implements OnApplicationBootstrap {
   constructor(
     private readonly moduleRef: ModuleRef,
     private readonly configService: ConfigService,
+    private readonly dataSource: DataSource,
   ) {}
 
-  async onModuleInit() {
+  async onApplicationBootstrap() {
+    await this.dataSource.synchronize();
+
     const adminEmail = this.configService.get<string>('ADMIN_EMAIL');
     const adminPassword = this.configService.get<string>('ADMIN_PASSWORD');
     const adminFullName = this.configService.get<string>('ADMIN_FULLNAME');

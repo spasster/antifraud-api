@@ -150,9 +150,10 @@ export class HttpExceptionFilter implements ExceptionFilter {
         };
       } else if (status === HttpStatus.NOT_FOUND) {
         const message = (exceptionResponse as any).message || 'Resource not found';
+        const details = (exceptionResponse as any).details;
         let userMessage = message;
         if (message.includes('User')) {
-          userMessage = 'Пользователь не найден';
+          userMessage = 'User not found';
         } else if (message.includes('Fraud rule') || message.includes('rule')) {
           userMessage = 'Правило не найдено';
         } else if (message.includes('Transaction')) {
@@ -165,6 +166,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
           traceId,
           timestamp,
           path,
+          ...(details && { details }),
         };
       } else {
         errorResponse = {
@@ -203,30 +205,67 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     return messages.map((message) => {
       let field = 'unknown';
-      let rejectedValue = null;
+      let rejectedValue: any = undefined;
 
-      const propertyMatch = message.match(/property (\w+)/i);
-      const fieldMatch = message.match(/(\w+) must/i);
-      const fieldNameMatch = message.match(/^(\w+)/i);
+      const propertyMatch = message.match(/property ([\w.]+)/i);
+      const fieldMatch = message.match(/([\w.]+) must/i);
+      const fieldNameMatch = message.match(/^([\w.]+)/i);
+      const nestedPropertyMatch = message.match(/property (\w+)\.(\w+)/i);
 
-      if (propertyMatch) {
+      if (nestedPropertyMatch) {
+        field = `${nestedPropertyMatch[1]}.${nestedPropertyMatch[2]}`;
+        if (body[nestedPropertyMatch[1]] && body[nestedPropertyMatch[1]][nestedPropertyMatch[2]] !== undefined) {
+          rejectedValue = body[nestedPropertyMatch[1]][nestedPropertyMatch[2]];
+        }
+      } else if (propertyMatch) {
         field = propertyMatch[1];
+        if (field.includes('.')) {
+          const [parent, child] = field.split('.');
+          if (body[parent] && body[parent][child] !== undefined) {
+            rejectedValue = body[parent][child];
+          }
+        } else if (body[field] !== undefined) {
+          rejectedValue = body[field];
+        }
       } else if (fieldMatch) {
         field = fieldMatch[1].toLowerCase();
+        if (field.includes('.')) {
+          const [parent, child] = field.split('.');
+          if (body[parent] && body[parent][child] !== undefined) {
+            rejectedValue = body[parent][child];
+          }
+        } else if (body[field] !== undefined) {
+          rejectedValue = body[field];
+        }
       } else if (fieldNameMatch) {
         field = fieldNameMatch[1].toLowerCase();
+        if (field.includes('.')) {
+          const [parent, child] = field.split('.');
+          if (body[parent] && body[parent][child] !== undefined) {
+            rejectedValue = body[parent][child];
+          }
+        } else if (body[field] !== undefined) {
+          rejectedValue = body[field];
+        }
       }
 
-      if (body[field] !== undefined) {
-        rejectedValue = body[field];
-      } else if (body['e-mail'] !== undefined && field === 'email') {
-        rejectedValue = body['e-mail'];
+      if (rejectedValue === undefined) {
+        if (field.includes('.')) {
+          const [parent, child] = field.split('.');
+          if (body[parent] && body[parent][child] !== undefined) {
+            rejectedValue = body[parent][child];
+          }
+        } else if (body[field] !== undefined) {
+          rejectedValue = body[field];
+        } else if (body['e-mail'] !== undefined && field === 'email') {
+          rejectedValue = body['e-mail'];
+        }
       }
 
       return {
         field,
         issue: message,
-        rejectedValue,
+        rejectedValue: rejectedValue !== undefined ? rejectedValue : null,
       };
     });
   }

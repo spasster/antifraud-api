@@ -86,7 +86,7 @@ export class UsersService {
       skip,
       take: size,
       order: {
-        createdAt: 'DESC',
+        createdAt: 'ASC',
       },
     });
 
@@ -99,14 +99,13 @@ export class UsersService {
   }
 
   async getUserById(userId: string, currentUserId: string, userRole: UserRole) {
-    const user = await this.findById(userId);
-
     if (userRole === UserRole.USER && userId !== currentUserId) {
       throw new ForbiddenException(
         'Недостаточно прав для доступа к этому ресурсу',
       );
     }
 
+    const user = await this.findById(userId);
     return this.formatUserResponse(user);
   }
 
@@ -116,13 +115,13 @@ export class UsersService {
     userRole: UserRole,
     updateUserDto: UpdateUserDto,
   ) {
-    const user = await this.findById(userId);
-
     if (userRole === UserRole.USER && userId !== currentUserId) {
       throw new ForbiddenException(
         'Недостаточно прав для обновления этого ресурса',
       );
     }
+
+    const user = await this.findById(userId);
 
     if (userRole === UserRole.USER) {
       if (updateUserDto.role !== undefined) {

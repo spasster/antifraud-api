@@ -118,13 +118,15 @@ export class StatsService {
 
     const gmv = parseFloat(totalAmount?.sum || '0');
 
-    const approvalRate = this.safeDivide(approvedCount, total, 1);
+    const approvalRate = this.safeDivide(approvedCount, total, 0);
     const declineRate = this.safeDivide(declinedCount, total, 0);
 
     const topRiskMerchants = await this.transactionRepository
       .createQueryBuilder('tx')
       .select('tx.merchantId', 'merchantId')
+      .addSelect('tx.merchantCategoryCode', 'merchantCategoryCode')
       .addSelect('COUNT(*)', 'txCount')
+      .addSelect('COALESCE(SUM(tx.amount), 0)', 'gmv')
       .addSelect(
         'COALESCE(SUM(CASE WHEN tx.status = :declined THEN 1 ELSE 0 END), 0)',
         'declinedCount',
@@ -138,6 +140,7 @@ export class StatsService {
       .andWhere('tx.merchantId IS NOT NULL')
       .setParameter('declined', TransactionStatus.DECLINED)
       .groupBy('tx.merchantId')
+      .addGroupBy('tx.merchantCategoryCode')
       .orderBy('declineRate', 'DESC')
       .addOrderBy('txCount', 'DESC')
       .limit(10)
@@ -145,11 +148,15 @@ export class StatsService {
 
     const formattedMerchants = topRiskMerchants.map((m) => ({
       merchantId: m.merchantId,
+      merchantCategoryCode: m.merchantCategoryCode || null,
       txCount: parseInt(m.txCount, 10),
+      gmv: parseFloat(m.gmv || '0'),
       declineRate: parseFloat(m.declineRate || '0'),
     }));
 
     return {
+      from: from.toISOString(),
+      to: to.toISOString(),
       volume: total,
       gmv,
       approvalRate,
@@ -222,7 +229,7 @@ export class StatsService {
       }),
     );
 
-    return results;
+    return { points: results };
   }
 
   private generateTimeBuckets(
@@ -451,11 +458,10 @@ export class StatsService {
 
     const declineRate30d = this.safeDivide(declined30d, total30d, 0);
 
-    const lastSeenResult = await this.transactionRepository
-      .createQueryBuilder('tx')
-      .select('MAX(tx.createdAt)', 'max')
-      .where('tx.userId = :userId', { userId })
-      .getRawOne();
+    const user = await this.userRepository.findOne({
+      where: { id: userId },
+      select: ['lastSeenAt'],
+    });
 
     return {
       txCount_24h: txCount24h,
@@ -464,9 +470,7 @@ export class StatsService {
       distinctIps_24h: parseInt(distinctIps24h?.count || '0', 10),
       distinctCities_24h: parseInt(distinctCities24h?.count || '0', 10),
       declineRate_30d: declineRate30d,
-      lastSeenAt: lastSeenResult?.max
-        ? new Date(lastSeenResult.max).toISOString()
-        : null,
+      lastSeenAt: user?.lastSeenAt ? user.lastSeenAt.toISOString() : null,
     };
   }
 }

@@ -1,5 +1,5 @@
 import { IsOptional, IsInt, Min, Max, IsEnum, IsBoolean, IsUUID, IsDateString } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Type, Transform } from 'class-transformer';
 import { TransactionStatus } from '../entities/transaction.entity';
 
 export class FilterTransactionsDto {
@@ -17,10 +17,19 @@ export class FilterTransactionsDto {
   size?: number = 20;
 
   @IsOptional()
-  @IsUUID('4', { message: 'userId must be a valid UUID' })
+  @IsUUID(undefined, { message: 'userId must be a valid UUID' })
   userId?: string;
 
   @IsOptional()
+  @Transform(({ value }) => {
+    if (value === 'APPROVED') {
+      return TransactionStatus.APPROVED;
+    }
+    if (value === 'DECLINED') {
+      return TransactionStatus.DECLINED;
+    }
+    return value;
+  })
   @IsEnum(TransactionStatus, { message: 'Status must be APPROVED or DECLINED' })
   status?: TransactionStatus;
 

@@ -29,6 +29,12 @@ export class RuleResult {
   @JoinColumn({ name: 'ruleId' })
   rule: FraudRule;
 
+  @Column({ type: 'varchar', length: 120 })
+  ruleName: string;
+
+  @Column({ type: 'integer' })
+  priority: number;
+
   @Column({ type: 'boolean' })
   matched: boolean;
 

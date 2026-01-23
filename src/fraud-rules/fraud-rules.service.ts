@@ -25,7 +25,7 @@ export class FraudRulesService {
 
   async getAll(): Promise<FraudRule[]> {
     return this.fraudRuleRepository.find({
-      order: { createdAt: 'ASC', id: 'ASC' },
+      order: { priority: 'ASC', id: 'ASC' },
     });
   }
 
@@ -48,14 +48,6 @@ export class FraudRulesService {
 
     if (existingRule) {
       throw new ConflictException('Rule with this name already exists');
-    }
-
-    const validationResult = this.dslService.validate(createDto.dslExpression);
-    if (!validationResult.isValid) {
-      throw new UnprocessableEntityException({
-        message: 'DSL expression is invalid',
-        errors: validationResult.errors,
-      });
     }
 
     const rule = this.fraudRuleRepository.create({
@@ -85,16 +77,6 @@ export class FraudRulesService {
 
       if (existingRule) {
         throw new ConflictException('Rule with this name already exists');
-      }
-    }
-
-    if (updateDto.dslExpression) {
-      const validationResult = this.dslService.validate(updateDto.dslExpression);
-      if (!validationResult.isValid) {
-        throw new UnprocessableEntityException({
-          message: 'DSL expression is invalid',
-          errors: validationResult.errors,
-        });
       }
     }
 

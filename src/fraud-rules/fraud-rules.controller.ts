@@ -32,6 +32,7 @@ export class FraudRulesController {
   }
 
   @Post('validate')
+  @HttpCode(HttpStatus.OK)
   async validate(@Body() validateDslDto: ValidateDslDto) {
     return this.fraudRulesService.validateDsl(validateDslDto.dslExpression);
   }
