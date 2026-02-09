@@ -1,12 +1,8 @@
-import { IsArray, ArrayMinSize, ArrayMaxSize, ValidateNested } from 'class-validator';
-import { Type } from 'class-transformer';
-import { CreateTransactionDto } from './create-transaction.dto';
+import { IsArray, ArrayMinSize, ArrayMaxSize } from 'class-validator';
 
 export class CreateBatchTransactionsDto {
   @IsArray()
   @ArrayMinSize(1, { message: 'Batch must contain at least 1 transaction' })
   @ArrayMaxSize(500, { message: 'Batch must contain at most 500 transactions' })
-  @ValidateNested({ each: true })
-  @Type(() => CreateTransactionDto)
-  items: CreateTransactionDto[];
+  items: any[];
 }

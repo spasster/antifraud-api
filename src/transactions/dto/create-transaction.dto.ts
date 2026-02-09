@@ -45,14 +45,14 @@ class LocationDto {
 }
 
 export class CreateTransactionDto {
-  @IsOptional()
   @IsUUID(undefined, { message: 'userId must be a valid UUID' })
-  userId?: string;
+  userId: string;
 
-  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsNumber()
   @Min(0.01, { message: 'Amount must be at least 0.01' })
   @Max(999999999.99, { message: 'Amount must be at most 999999999.99' })
   @Type(() => Number)
+  @Transform(({ value }) => Math.round(value * 100) / 100)
   amount: number;
 
   @IsString()

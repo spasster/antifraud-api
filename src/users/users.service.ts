@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ForbiddenException,
   ConflictException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -66,11 +67,40 @@ export class UsersService {
     });
 
     if (userRole === UserRole.ADMIN) {
-      if (updateUserDto.role !== undefined) {
-        user.role = updateUserDto.role;
+      const nextRole = updateUserDto.role;
+      if (nextRole !== undefined) {
+        if (nextRole === null) {
+          throw new UnprocessableEntityException({
+            message: 'Validation failed',
+            code: 'VALIDATION_FAILED',
+            fieldErrors: [
+              {
+                field: 'role',
+                issue: 'role cannot be null',
+                rejectedValue: null,
+              },
+            ],
+          });
+        }
+        user.role = nextRole;
       }
-      if (updateUserDto.isActive !== undefined) {
-        user.isActive = updateUserDto.isActive;
+
+      const nextIsActive = updateUserDto.isActive;
+      if (nextIsActive !== undefined) {
+        if (nextIsActive === null) {
+          throw new UnprocessableEntityException({
+            message: 'Validation failed',
+            code: 'VALIDATION_FAILED',
+            fieldErrors: [
+              {
+                field: 'isActive',
+                issue: 'isActive cannot be null',
+                rejectedValue: null,
+              },
+            ],
+          });
+        }
+        user.isActive = nextIsActive;
       }
     }
 
@@ -146,9 +176,35 @@ export class UsersService {
 
     if (userRole === UserRole.ADMIN) {
       if (updateUserDto.role !== undefined) {
+        if (updateUserDto.role === null) {
+          throw new UnprocessableEntityException({
+            message: 'Validation failed',
+            code: 'VALIDATION_FAILED',
+            fieldErrors: [
+              {
+                field: 'role',
+                issue: 'role cannot be null',
+                rejectedValue: null,
+              },
+            ],
+          });
+        }
         user.role = updateUserDto.role;
       }
       if (updateUserDto.isActive !== undefined) {
+        if (updateUserDto.isActive === null) {
+          throw new UnprocessableEntityException({
+            message: 'Validation failed',
+            code: 'VALIDATION_FAILED',
+            fieldErrors: [
+              {
+                field: 'isActive',
+                issue: 'isActive cannot be null',
+                rejectedValue: null,
+              },
+            ],
+          });
+        }
         user.isActive = updateUserDto.isActive;
       }
     }

@@ -57,6 +57,11 @@ export class AuthService {
 
     const savedUser = await this.userRepository.save(user);
 
+    const now = new Date();
+    await this.userRepository.update(savedUser.id, {
+      lastSeenAt: now,
+    });
+
     const accessToken = this.authJwtService.generateToken(
       savedUser.id,
       savedUser.role,
@@ -88,6 +93,11 @@ export class AuthService {
     if (!user.isActive) {
       throw new HttpException('Пользователь деактивирован', HttpStatus.LOCKED);
     }
+
+    const now = new Date();
+    await this.userRepository.update(user.id, {
+      lastSeenAt: now,
+    });
 
     const accessToken = this.authJwtService.generateToken(user.id, user.role);
 

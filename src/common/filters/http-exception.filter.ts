@@ -105,14 +105,23 @@ export class HttpExceptionFilter implements ExceptionFilter {
           };
           status = HttpStatus.UNPROCESSABLE_ENTITY;
         } else {
+          const text = String(message);
+          const isUnsupportedContentType =
+            text.toLowerCase().includes('unsupported content-type') ||
+            text.toLowerCase().includes('content-type');
+
           errorResponse = {
             code: 'BAD_REQUEST',
-            message: 'Невалидный JSON',
+            message: isUnsupportedContentType
+              ? 'Неподдерживаемый Content-Type'
+              : 'Невалидный JSON',
             traceId,
             timestamp,
             path,
             details: {
-              hint: 'Проверьте запятые/кавычки',
+              hint: isUnsupportedContentType
+                ? 'Content-Type должен быть application/json'
+                : 'Проверьте запятые/кавычки',
             },
           };
         }

@@ -1,4 +1,4 @@
-import { Module, OnApplicationBootstrap } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule, OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ModuleRef, APP_INTERCEPTOR } from '@nestjs/core';
@@ -12,6 +12,7 @@ import { StatsModule } from './stats/stats.module';
 import { AuthService } from './auth/auth.service';
 import { User } from './auth/entities/user.entity';
 import { LastSeenAtInterceptor } from './common/interceptors/last-seen-at.interceptor';
+import { RequireJsonMiddleware } from './common/middleware/require-json.middleware';
 import databaseConfig from './config/database.config';
 import jwtConfig from './config/jwt.config';
 
@@ -51,7 +52,7 @@ import jwtConfig from './config/jwt.config';
     },
   ],
 })
-export class AppModule implements OnApplicationBootstrap {
+export class AppModule implements OnApplicationBootstrap, NestModule {
   constructor(
     private readonly moduleRef: ModuleRef,
     private readonly configService: ConfigService,
@@ -61,13 +62,17 @@ export class AppModule implements OnApplicationBootstrap {
   async onApplicationBootstrap() {
     await this.dataSource.synchronize();
 
-    const adminEmail = this.configService.get<string>('ADMIN_EMAIL');
-    const adminPassword = this.configService.get<string>('ADMIN_PASSWORD');
-    const adminFullName = this.configService.get<string>('ADMIN_FULLNAME');
+    const adminEmail = process.env.ADMIN_EMAIL;
+    const adminPassword = process.env.ADMIN_PASSWORD;
+    const adminFullName = process.env.ADMIN_FULLNAME;
 
     if (adminEmail && adminPassword && adminFullName) {
       const authService = this.moduleRef.get(AuthService, { strict: false });
       await authService.createAdmin(adminEmail, adminPassword, adminFullName);
     }
+  }
+
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(RequireJsonMiddleware).forRoutes('*');
   }
 }

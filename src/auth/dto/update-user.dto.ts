@@ -15,6 +15,9 @@ import { Gender, MaritalStatus } from '../entities/user.entity';
 import { UserRole } from '../types/jwt-payload.interface';
 
 export class UpdateUserDto {
+  @IsOptional()
+  email?: string;
+
   @IsString()
   @MinLength(2, { message: 'Full name must be at least 2 characters' })
   @MaxLength(200, { message: 'Full name must be at most 200 characters' })
@@ -42,12 +45,10 @@ export class UpdateUserDto {
   maritalStatus: MaritalStatus | null;
 
   @IsOptional()
-  @ValidateIf((o) => o.role !== null)
   @IsEnumValidator(UserRole, { message: 'Role must be USER or ADMIN' })
-  role?: UserRole;
+  role?: UserRole | null;
 
   @IsOptional()
-  @ValidateIf((o) => o.isActive !== null)
   @IsBoolean({ message: 'isActive must be a boolean' })
-  isActive?: boolean;
+  isActive?: boolean | null;
 }

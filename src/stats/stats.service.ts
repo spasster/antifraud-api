@@ -24,6 +24,11 @@ export class StatsService {
   private readonly MAX_DAY_PERIOD_DAYS = 90;
   private readonly MAX_WEEK_PERIOD_DAYS = 365;
 
+  private readonly DEFAULT_OVERVIEW_DAYS = 30;
+  private readonly DEFAULT_RULES_MATCHES_DAYS = 30;
+  private readonly DEFAULT_MERCHANTS_RISK_DAYS = 30;
+  private readonly DEFAULT_TIMESERIES_DAYS = 7;
+
   constructor(
     @InjectRepository(Transaction)
     private transactionRepository: Repository<Transaction>,
@@ -35,6 +40,32 @@ export class StatsService {
     private userRepository: Repository<User>,
   ) {}
 
+  private toRfc3339(date: Date): string {
+    return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
+  }
+
+  private resolvePeriod(
+    fromStr: string | undefined,
+    toStr: string | undefined,
+    defaultDays: number,
+  ): { from: Date; to: Date } {
+    let to = toStr ? new Date(toStr) : new Date();
+
+    let from: Date;
+    if (fromStr) {
+      from = new Date(fromStr);
+    } else {
+      from = new Date(to);
+      from.setDate(from.getDate() - defaultDays);
+    }
+
+    if (fromStr && !toStr) {
+      to = new Date();
+    }
+
+    return { from, to };
+  }
+
   private validatePeriod(from: Date, to: Date, maxDays: number = this.MAX_PERIOD_DAYS) {
     if (from >= to) {
       throw new UnprocessableEntityException({
@@ -44,7 +75,7 @@ export class StatsService {
           {
             field: 'from',
             issue: 'from must be less than to',
-            rejectedValue: from.toISOString(),
+            rejectedValue: this.toRfc3339(from),
           },
         ],
       });
@@ -66,13 +97,6 @@ export class StatsService {
     }
   }
 
-  private getDefaultPeriod(): { from: Date; to: Date } {
-    const to = new Date();
-    const from = new Date();
-    from.setDate(from.getDate() - this.MAX_PERIOD_DAYS);
-    return { from, to };
-  }
-
   private safeDivide(numerator: number, denominator: number, defaultIfZero: number = 0): number {
     if (denominator === 0) {
       return defaultIfZero;
@@ -81,18 +105,8 @@ export class StatsService {
   }
 
   async getOverview(dto: OverviewStatsDto) {
-    let from: Date;
-    let to: Date;
-
-    if (dto.from && dto.to) {
-      from = new Date(dto.from);
-      to = new Date(dto.to);
-      this.validatePeriod(from, to);
-    } else {
-      const defaultPeriod = this.getDefaultPeriod();
-      from = defaultPeriod.from;
-      to = defaultPeriod.to;
-    }
+    const { from, to } = this.resolvePeriod(dto.from, dto.to, this.DEFAULT_OVERVIEW_DAYS);
+    this.validatePeriod(from, to, this.MAX_PERIOD_DAYS);
 
     const query = this.transactionRepository
       .createQueryBuilder('tx')
@@ -118,8 +132,11 @@ export class StatsService {
 
     const gmv = parseFloat(totalAmount?.sum || '0');
 
-    const approvalRate = this.safeDivide(approvedCount, total, 0);
-    const declineRate = this.safeDivide(declinedCount, total, 0);
+    const approvalRate = Math.round(this.safeDivide(approvedCount, total, 0) * 100) / 100;
+    const declineRate = Math.round(this.safeDivide(declinedCount, total, 0) * 100) / 100;
+
+    const declineRateExpr =
+      'CASE WHEN COUNT(*) = 0 THEN 0 ELSE COALESCE(SUM(CASE WHEN tx.status = :declined THEN 1 ELSE 0 END), 0)::float / COUNT(*)::float END';
 
     const topRiskMerchants = await this.transactionRepository
       .createQueryBuilder('tx')
@@ -131,18 +148,15 @@ export class StatsService {
         'COALESCE(SUM(CASE WHEN tx.status = :declined THEN 1 ELSE 0 END), 0)',
         'declinedCount',
       )
-      .addSelect(
-        'CASE WHEN COUNT(*) = 0 THEN 0 ELSE COALESCE(SUM(CASE WHEN tx.status = :declined THEN 1 ELSE 0 END), 0)::float / COUNT(*)::float END',
-        'declineRate',
-      )
+      .addSelect(declineRateExpr, 'declineRate')
       .where('tx.timestamp >= :from', { from })
       .andWhere('tx.timestamp < :to', { to })
       .andWhere('tx.merchantId IS NOT NULL')
       .setParameter('declined', TransactionStatus.DECLINED)
       .groupBy('tx.merchantId')
       .addGroupBy('tx.merchantCategoryCode')
-      .orderBy('declineRate', 'DESC')
-      .addOrderBy('txCount', 'DESC')
+      .orderBy(declineRateExpr, 'DESC')
+      .addOrderBy('COUNT(*)', 'DESC')
       .limit(10)
       .getRawMany();
 
@@ -151,12 +165,12 @@ export class StatsService {
       merchantCategoryCode: m.merchantCategoryCode || null,
       txCount: parseInt(m.txCount, 10),
       gmv: parseFloat(m.gmv || '0'),
-      declineRate: parseFloat(m.declineRate || '0'),
+      declineRate: Math.round(parseFloat(m.declineRate || '0') * 100) / 100,
     }));
 
     return {
-      from: from.toISOString(),
-      to: to.toISOString(),
+      from: this.toRfc3339(from),
+      to: this.toRfc3339(to),
       volume: total,
       gmv,
       approvalRate,
@@ -166,11 +180,11 @@ export class StatsService {
   }
 
   async getTimeseries(dto: TimeseriesStatsDto) {
-    const from = new Date(dto.from);
-    const to = new Date(dto.to);
+    const groupBy = dto.groupBy ?? GroupBy.DAY;
+    const { from, to } = this.resolvePeriod(dto.from, dto.to, this.DEFAULT_TIMESERIES_DAYS);
 
     let maxDays: number;
-    switch (dto.groupBy) {
+    switch (groupBy) {
       case GroupBy.HOUR:
         maxDays = this.MAX_HOUR_PERIOD_DAYS;
         break;
@@ -186,7 +200,7 @@ export class StatsService {
 
     this.validatePeriod(from, to, maxDays);
 
-    const buckets = this.generateTimeBuckets(from, to, dto.groupBy, dto.timezone);
+    const buckets = this.generateTimeBuckets(from, to, groupBy, dto.timezone);
 
     const results = await Promise.all(
       buckets.map(async (bucket) => {
@@ -197,6 +211,10 @@ export class StatsService {
           .createQueryBuilder('tx')
           .where('tx.timestamp >= :from', { from: bucketFrom })
           .andWhere('tx.timestamp < :to', { to: bucketTo });
+
+        if (dto.channel) {
+          baseQuery.andWhere('tx.channel = :channel', { channel: dto.channel });
+        }
 
         const txCount = await baseQuery.getCount();
 
@@ -216,11 +234,11 @@ export class StatsService {
           .getCount();
 
         const gmv = parseFloat(totalAmount?.sum || '0');
-        const approvalRate = this.safeDivide(approvedCount, txCount, 1);
-        const declineRate = this.safeDivide(declinedCount, txCount, 0);
+        const approvalRate = Math.round(this.safeDivide(approvedCount, txCount, 0) * 100) / 100;
+        const declineRate = Math.round(this.safeDivide(declinedCount, txCount, 0) * 100) / 100;
 
         return {
-          bucketStart: bucket.start.toISOString(),
+          bucketStart: this.toRfc3339(bucket.start),
           txCount,
           gmv,
           approvalRate,
@@ -239,49 +257,57 @@ export class StatsService {
     timezone?: string,
   ): Array<{ start: Date; end: Date }> {
     const buckets: Array<{ start: Date; end: Date }> = [];
-    let current = new Date(from);
+    
+    let bucketStart = new Date(from);
+    
+    switch (groupBy) {
+      case GroupBy.HOUR:
+        bucketStart.setMinutes(0, 0, 0);
+        break;
+      case GroupBy.DAY:
+        bucketStart.setHours(0, 0, 0, 0);
+        break;
+      case GroupBy.WEEK:
+        const dayOfWeek = bucketStart.getDay();
+        const daysToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+        bucketStart.setDate(bucketStart.getDate() - daysToMonday);
+        bucketStart.setHours(0, 0, 0, 0);
+        break;
+    }
+    
+    let current = new Date(bucketStart);
 
     while (current < to) {
-      const bucketStart = new Date(current);
-      const bucketEnd = new Date(current);
+      const start = new Date(current);
+      const end = new Date(current);
 
       switch (groupBy) {
         case GroupBy.HOUR:
-          bucketEnd.setHours(bucketEnd.getHours() + 1);
+          end.setHours(end.getHours() + 1);
           break;
         case GroupBy.DAY:
-          bucketEnd.setDate(bucketEnd.getDate() + 1);
+          end.setDate(end.getDate() + 1);
           break;
         case GroupBy.WEEK:
-          bucketEnd.setDate(bucketEnd.getDate() + 7);
+          end.setDate(end.getDate() + 7);
           break;
       }
 
-      if (bucketEnd > to) {
-        bucketEnd.setTime(to.getTime());
+      if (end > to) {
+        end.setTime(to.getTime());
       }
 
-      buckets.push({ start: bucketStart, end: bucketEnd });
+      buckets.push({ start, end });
 
-      current = new Date(bucketEnd);
+      current = new Date(end);
     }
 
     return buckets;
   }
 
   async getRulesMatches(dto: RulesMatchesStatsDto) {
-    let from: Date;
-    let to: Date;
-
-    if (dto.from && dto.to) {
-      from = new Date(dto.from);
-      to = new Date(dto.to);
-      this.validatePeriod(from, to);
-    } else {
-      const defaultPeriod = this.getDefaultPeriod();
-      from = defaultPeriod.from;
-      to = defaultPeriod.to;
-    }
+    const { from, to } = this.resolvePeriod(dto.from, dto.to, this.DEFAULT_RULES_MATCHES_DAYS);
+    this.validatePeriod(from, to, this.MAX_PERIOD_DAYS);
 
     const totalDeclined = await this.transactionRepository
       .createQueryBuilder('tx')
@@ -290,16 +316,14 @@ export class StatsService {
       .andWhere('tx.status = :status', { status: TransactionStatus.DECLINED })
       .getCount();
 
+    const top = dto.top ?? 20;
     const rulesStats = await this.ruleResultRepository
       .createQueryBuilder('rr')
       .innerJoin('rr.transaction', 'tx')
       .innerJoin('rr.rule', 'rule')
       .select('rule.id', 'ruleId')
       .addSelect('rule.name', 'ruleName')
-      .addSelect(
-        'COALESCE(SUM(CASE WHEN rr.matched = true THEN 1 ELSE 0 END), 0)',
-        'matches',
-      )
+      .addSelect('COUNT(*)', 'matches')
       .addSelect('COUNT(DISTINCT tx.userId)', 'uniqueUsers')
       .addSelect(
         'COUNT(DISTINCT CASE WHEN tx.merchantId IS NOT NULL THEN tx.merchantId END)',
@@ -307,16 +331,19 @@ export class StatsService {
       )
       .where('tx.timestamp >= :from', { from })
       .andWhere('tx.timestamp < :to', { to })
+      .andWhere('tx.status = :status', { status: TransactionStatus.DECLINED })
+      .andWhere('rr.matched = true')
       .groupBy('rule.id')
       .addGroupBy('rule.name')
-      .orderBy('matches', 'DESC')
+      .orderBy('COUNT(*)', 'DESC')
+      .limit(top)
       .getRawMany();
 
     const results = rulesStats.map((stat) => {
       const matches = parseInt(stat.matches, 10);
       const uniqueUsers = parseInt(stat.uniqueUsers, 10);
       const uniqueMerchants = parseInt(stat.uniqueMerchants, 10);
-      const shareOfDeclines = this.safeDivide(matches, totalDeclined, 0);
+      const shareOfDeclines = Math.round(this.safeDivide(matches, totalDeclined, 0) * 100) / 100;
 
       return {
         ruleId: stat.ruleId,
@@ -328,43 +355,35 @@ export class StatsService {
       };
     });
 
-    return results;
+    return { items: results };
   }
 
   async getMerchantsRisk(dto: MerchantsRiskStatsDto) {
-    let from: Date;
-    let to: Date;
+    const { from, to } = this.resolvePeriod(dto.from, dto.to, this.DEFAULT_MERCHANTS_RISK_DAYS);
+    this.validatePeriod(from, to, this.MAX_PERIOD_DAYS);
 
-    if (dto.from && dto.to) {
-      from = new Date(dto.from);
-      to = new Date(dto.to);
-      this.validatePeriod(from, to);
-    } else {
-      const defaultPeriod = this.getDefaultPeriod();
-      from = defaultPeriod.from;
-      to = defaultPeriod.to;
-    }
+    const declineRateExpr =
+      'CASE WHEN COUNT(*) = 0 THEN 0 ELSE COALESCE(SUM(CASE WHEN tx.status = :declined THEN 1 ELSE 0 END), 0)::float / COUNT(*)::float END';
 
     const query = this.transactionRepository
       .createQueryBuilder('tx')
       .select('tx.merchantId', 'merchantId')
+      .addSelect('tx.merchantCategoryCode', 'merchantCategoryCode')
       .addSelect('COUNT(*)', 'txCount')
       .addSelect('COALESCE(SUM(tx.amount), 0)', 'gmv')
       .addSelect(
         'COALESCE(SUM(CASE WHEN tx.status = :declined THEN 1 ELSE 0 END), 0)',
         'declinedCount',
       )
-      .addSelect(
-        'CASE WHEN COUNT(*) = 0 THEN 0 ELSE COALESCE(SUM(CASE WHEN tx.status = :declined THEN 1 ELSE 0 END), 0)::float / COUNT(*)::float END',
-        'declineRate',
-      )
+      .addSelect(declineRateExpr, 'declineRate')
       .where('tx.timestamp >= :from', { from })
       .andWhere('tx.timestamp < :to', { to })
       .andWhere('tx.merchantId IS NOT NULL')
       .setParameter('declined', TransactionStatus.DECLINED)
       .groupBy('tx.merchantId')
-      .orderBy('declineRate', 'DESC')
-      .addOrderBy('txCount', 'DESC');
+      .addGroupBy('tx.merchantCategoryCode')
+      .orderBy(declineRateExpr, 'DESC')
+      .addOrderBy('COUNT(*)', 'DESC');
 
     if (dto.merchantCategoryCode) {
       query.andWhere('tx.merchantCategoryCode = :mcc', {
@@ -372,17 +391,20 @@ export class StatsService {
       });
     }
 
-    const top = dto.top || 10;
+    const top = dto.top ?? 50;
     query.limit(top);
 
     const results = await query.getRawMany();
 
-    return results.map((r) => ({
-      merchantId: r.merchantId,
-      txCount: parseInt(r.txCount, 10),
-      gmv: parseFloat(r.gmv || '0'),
-      declineRate: parseFloat(r.declineRate || '0'),
-    }));
+    return {
+      items: results.map((r) => ({
+        merchantId: r.merchantId,
+        merchantCategoryCode: r.merchantCategoryCode || null,
+        txCount: parseInt(r.txCount, 10),
+        gmv: parseFloat(r.gmv || '0'),
+        declineRate: Math.round(parseFloat(r.declineRate || '0') * 100) / 100,
+      })),
+    };
   }
 
   async getUserRiskProfile(userId: string, currentUserId: string, userRole: UserRole) {
@@ -456,21 +478,17 @@ export class StatsService {
       .andWhere('tx.status = :status', { status: TransactionStatus.DECLINED })
       .getCount();
 
-    const declineRate30d = this.safeDivide(declined30d, total30d, 0);
-
-    const user = await this.userRepository.findOne({
-      where: { id: userId },
-      select: ['lastSeenAt'],
-    });
+    const declineRate30d = Math.round(this.safeDivide(declined30d, total30d, 0) * 100) / 100;
 
     return {
+      userId,
       txCount_24h: txCount24h,
       gmv_24h: gmv24h,
       distinctDevices_24h: parseInt(distinctDevices24h?.count || '0', 10),
       distinctIps_24h: parseInt(distinctIps24h?.count || '0', 10),
       distinctCities_24h: parseInt(distinctCities24h?.count || '0', 10),
       declineRate_30d: declineRate30d,
-      lastSeenAt: user?.lastSeenAt ? user.lastSeenAt.toISOString() : null,
+      lastSeenAt: user.lastSeenAt ? this.toRfc3339(user.lastSeenAt) : null,
     };
   }
 }

@@ -22,9 +22,10 @@ export class CreateFraudRuleDto {
   @MinLength(1, { message: 'DSL expression is required' })
   dslExpression: string;
 
+  @IsOptional()
   @IsInt({ message: 'Priority must be an integer' })
   @Min(1, { message: 'Priority must be >= 1' })
-  priority: number;
+  priority?: number;
 
   @IsOptional()
   @IsBoolean({ message: 'Enabled must be a boolean' })

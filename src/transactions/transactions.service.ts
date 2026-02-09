@@ -41,16 +41,8 @@ export class TransactionsService {
   ) {
     let userId: string;
     if (userRole === UserRole.ADMIN) {
-      if (!createTransactionDto.userId) {
-        throw new BadRequestException('userId is required for ADMIN');
-      }
       userId = createTransactionDto.userId;
     } else {
-      if (createTransactionDto.userId && createTransactionDto.userId !== currentUserId) {
-        throw new ForbiddenException(
-          'USER cannot create transactions for other users',
-        );
-      }
       userId = currentUserId;
     }
 
@@ -79,9 +71,17 @@ export class TransactionsService {
     const diffMinutes = (transactionTime.getTime() - now.getTime()) / (1000 * 60);
 
     if (diffMinutes > 5) {
-      throw new BadRequestException(
-        'Transaction timestamp cannot be more than 5 minutes in the future',
-      );
+      throw new UnprocessableEntityException({
+        message: 'Validation failed',
+        code: 'VALIDATION_FAILED',
+        fieldErrors: [
+          {
+            field: 'timestamp',
+            issue: 'Transaction timestamp cannot be more than 5 minutes in the future',
+            rejectedValue: createTransactionDto.timestamp,
+          },
+        ],
+      });
     }
 
     const activeRules = await this.fraudRuleRepository.find({
@@ -179,6 +179,17 @@ export class TransactionsService {
 
     await this.ruleResultRepository.save(ruleResultEntities);
 
+    try {
+      await this.userRepository
+        .createQueryBuilder()
+        .update(User)
+        .set({ lastSeenAt: transactionTime })
+        .where('id = :userId', { userId })
+        .andWhere('(lastSeenAt IS NULL OR lastSeenAt < :transactionTime)', { transactionTime })
+        .execute();
+    } catch (error) {
+    }
+
     return {
       transaction: this.formatTransactionResponse(savedTransaction),
       ruleResults,
@@ -248,6 +259,20 @@ export class TransactionsService {
     if (from || to) {
       const fromDate = from ? new Date(from) : undefined;
       const toDate = to ? new Date(to) : undefined;
+
+      if (fromDate && toDate && fromDate >= toDate) {
+        throw new UnprocessableEntityException({
+          message: 'from must be less than to',
+          code: 'VALIDATION_FAILED',
+          fieldErrors: [
+            {
+              field: 'from',
+              issue: 'from must be less than to',
+              rejectedValue: from,
+            },
+          ],
+        });
+      }
 
       if (fromDate && toDate) {
         where.timestamp = Between(fromDate, toDate);
@@ -326,11 +351,31 @@ export class TransactionsService {
     }
 
     if (body.items.length === 0) {
-      throw new BadRequestException('Batch must contain at least 1 transaction');
+      throw new UnprocessableEntityException({
+        message: 'Validation failed',
+        code: 'VALIDATION_FAILED',
+        fieldErrors: [
+          {
+            field: 'items',
+            issue: 'Batch must contain at least 1 transaction',
+            rejectedValue: body.items.length,
+          },
+        ],
+      });
     }
 
     if (body.items.length > 500) {
-      throw new BadRequestException('Batch must contain at most 500 transactions');
+      throw new UnprocessableEntityException({
+        message: 'Validation failed',
+        code: 'VALIDATION_FAILED',
+        fieldErrors: [
+          {
+            field: 'items',
+            issue: 'Batch must contain at most 500 transactions',
+            rejectedValue: body.items.length,
+          },
+        ],
+      });
     }
 
     const results: Array<{
@@ -468,30 +513,28 @@ export class TransactionsService {
       }
     }
 
-    // Обновляем lastSeenAt для пользователей, чьи транзакции были успешно созданы
-    const successfulUserIds = new Set<string>();
+    const userTimestamps = new Map<string, Date>();
     for (const result of results) {
       if (result.decision && result.decision.transaction) {
-        successfulUserIds.add(result.decision.transaction.userId);
+        const txUserId = result.decision.transaction.userId;
+        const txTimestamp = new Date(result.decision.transaction.timestamp);
+        const existing = userTimestamps.get(txUserId);
+        if (!existing || txTimestamp > existing) {
+          userTimestamps.set(txUserId, txTimestamp);
+        }
       }
     }
 
-    if (successfulUserIds.size > 0) {
-      const now = new Date();
-      for (const userId of successfulUserIds) {
-        try {
-          // Обновляем lastSeenAt только если новое время больше текущего
-          await this.userRepository
-            .createQueryBuilder()
-            .update(User)
-            .set({ lastSeenAt: now })
-            .where('id = :userId', { userId })
-            .andWhere('(lastSeenAt IS NULL OR lastSeenAt < :now)', { now })
-            .execute();
-        } catch (error) {
-          // Игнорируем ошибки обновления lastSeenAt
-          console.error(`Failed to update lastSeenAt for user ${userId}:`, error);
-        }
+    for (const [userId, timestamp] of userTimestamps.entries()) {
+      try {
+        await this.userRepository
+          .createQueryBuilder()
+          .update(User)
+          .set({ lastSeenAt: timestamp })
+          .where('id = :userId', { userId })
+          .andWhere('(lastSeenAt IS NULL OR lastSeenAt < :timestamp)', { timestamp })
+          .execute();
+      } catch (error) {
       }
     }
 
