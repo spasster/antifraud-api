@@ -1,13 +1,14 @@
 FROM node:20-alpine
 
+# curl нужен для healthcheck контейнера
 RUN apk add --no-cache curl
 
 WORKDIR /app
 
-COPY solution/package*.json ./
-RUN npm install
+COPY package*.json ./
+RUN npm ci
 
-COPY solution .
+COPY . .
 RUN npm run build
 
 ENV NODE_ENV=production
